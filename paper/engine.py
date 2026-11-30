@@ -140,13 +140,26 @@ _CONTRACTS = None
 
 
 def contracts():
-    """全量 SWAP 合约参数，进程内缓存一次"""
+    """全量 SWAP 合约参数，进程内缓存一次（跳过字段为空的停牌/非在交易合约）"""
     global _CONTRACTS
     if _CONTRACTS is None:
         d = _json(["market", "instruments", "--instType", "SWAP"])
-        _CONTRACTS = {x["instId"]: {"ctVal": float(x["ctVal"]), "lotSz": float(x["lotSz"]),
-                                    "minSz": float(x["minSz"]), "tickSz": float(x["tickSz"])}
-                      for x in d if str(x.get("instId", "")).endswith("-USDT-SWAP")}
+        out = {}
+        for x in d:
+            iid = str(x.get("instId", ""))
+            if not iid.endswith("-USDT-SWAP"):
+                continue
+            try:
+                cv = float(x["ctVal"]); ls = float(x["lotSz"])
+                ms = float(x["minSz"]); tz = float(x["tickSz"])
+            except (KeyError, TypeError, ValueError):
+                continue          # 字段为空字符串 → 非在交易合约，跳过
+            if cv <= 0 or ls <= 0:
+                continue
+            out[iid] = {"ctVal": cv, "lotSz": ls, "minSz": ms, "tickSz": tz}
+        if not out:
+            raise RuntimeError("合约参数全表为空：instruments 接口返回异常")
+        _CONTRACTS = out
     return _CONTRACTS
 
 
@@ -271,6 +284,9 @@ def agent3_deriv(pk, side, now_ms):
     fr = pk["funding"]
     oi = pk["oi"]
     h4 = pk["h4"]
+    if not oi:
+        # OI 历史缺失 → 象限无法确认，按否决处理（不得默认放行）
+        return False, f"资金费率={fr*100:+.4f}% | OI 历史缺失，象限无法确认 → 否决"
     last = oi[-1]
     px_chg = (h4.c.iloc[-1] / h4.o.iloc[-1] - 1) * 100
     oi_chg = last["dPct"]
@@ -450,8 +466,10 @@ def evaluate(key, equity=1000.0, risk_budget=20.0, open_positions=0,
     out["mark"] = pk["mark"]
     out["index"] = pk["index"]
 
-    votes = [v2, "通过" if v3 else "否决"]
-    n_pass = sum(1 for x in votes if x == "通过") + (1 if v5 else 0)
+    # 四票：趋势 / 结构 / 衍生品 / 交易（趋势给出方向即算一票通过）
+    votes = {"趋势": v1, "结构": v2, "衍生品": "通过" if v3 else "否决",
+             "交易": "通过" if v5 else "否决"}
+    n_pass = sum(1 for x in votes.values() if x == "通过")
 
     # 组合总风险敞口硬约束（净值 6.5%）：含本笔后是否越界
     if port_risk_u + meta["actual_risk"] > port_cap_u + 1e-9:
@@ -459,8 +477,13 @@ def evaluate(key, equity=1000.0, risk_budget=20.0, open_positions=0,
                              f"{port_risk_u + meta['actual_risk']:.2f}u > 上限 {port_cap_u:.2f}u")
         v4 = "否决"
 
+    # 粒度不可执行属规范第 3 节独立条款（不是一票，不能被其他票覆盖）
+    gran_block = not meta["gran_ok"]
+
+    out["votes"] = votes
     out["pass_n"] = n_pass
-    out["open"] = (v4 == "通过") and (n_pass >= 3)
+    out["gran_block"] = gran_block
+    out["open"] = (v4 == "通过") and (n_pass >= 3) and (not gran_block)
     out["a4_ok"] = v4 == "通过"
     return out
 

@@ -1,6 +1,6 @@
 {
- "version": "v2.2",
- "start_ts": 1796019349223,
+ "version": "v2.3",
+ "start_ts": null,
  "principal": 100.0,
  "cash": 100.0,
  "equity": 100.0,
@@ -12,10 +12,10 @@
  "cooldown_until": null,
  "positions": [],
  "trades": [],
- "round_no": 2,
+ "round_no": 0,
  "pos_seq": 0,
  "funding_rate": {},
- "last_bar_ts": 1796019300000,
+ "last_bar_ts": null,
  "gaps": [],
  "gran_skip": 0,
  "signals": 0,
@@ -25,19 +25,25 @@
  "finished": false,
  "finish_reason": null,
  "last_4h_ts": {},
- "trigger_mode": "manual",
- "run_log": [
-  {
-   "bar_ts": 1796018400000,
-   "prev": null,
-   "interval_bars": null,
-   "interval_min": null
-  },
-  {
-   "bar_ts": 1796019300000,
-   "prev": 1796018400000,
-   "interval_bars": 1,
-   "interval_min": 15
-  }
- ]
+ "trigger_mode": "cloud",
+ "run_log": [],
+ "pre_cloud": {
+  "note": "云端接管前的本地轮次，只留痕，不计入正式样本、不计时",
+  "round_no": 2,
+  "last_bar_ts": 1796019300000,
+  "run_log": [
+   {
+    "bar_ts": 1796018400000,
+    "prev": null,
+    "interval_bars": null,
+    "interval_min": null
+   },
+   {
+    "bar_ts": 1796019300000,
+    "prev": 1796018400000,
+    "interval_bars": 1,
+    "interval_min": 15
+   }
+  ]
+ }
 }

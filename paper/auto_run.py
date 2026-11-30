@@ -1,18 +1,19 @@
 #!/usr/bin/env python
 # -*- coding: utf-8 -*-
 """
-纸面交易自动运行器 v2.1
+纸面交易自动运行器 v2.3
 每根 15M K 线收盘跑一轮：预筛 → 五代理 → 模拟成交 → 持仓管理 → 写账本
 
-用法:
+用法（唯一写者 = GitHub Actions，本地运行只是只读演练）:
   python auto_run.py            正常运行一轮（幂等，同一根 K 线只处理一次）
   python auto_run.py --status   只打印状态，不跑轮次
   python auto_run.py --report   强制生成毕业报告（仅调试用）
 
 纪律（规范 1.5 节）:
-  - 迟于 K 线收盘 150 秒以上运行 → 本轮信号作废，不补开仓，记缺口
-  - 漏跑的 K 线只记缺口，不补跑、不补开仓
+  - 迟于 K 线收盘 LATE_TOL_SEC（云端 3000 秒）以上运行 → 本轮信号作废，不补开仓
+  - 漏跑的 K 线只记触发间隔，不补跑、不补开仓
   - 中途不改任何参数
+  - 只有 PAPER_ENV=cloud 才写 state.json / paper_ledger.md；本地默认不落盘
 """
 import os, sys, json, math
 from datetime import datetime, timezone, timedelta
@@ -31,6 +32,9 @@ BAR_MS = 15 * 60 * 1000
 # （900 秒），故 3000 秒等同"只要还在同一根周期内就算准时"。
 LATE_TOL_SEC = int(os.environ.get("LATE_TOL_SEC", "150"))
 RUN_ENV = os.environ.get("PAPER_ENV", "local")   # local | cloud
+# 唯一写者：只有云端（GitHub Actions）允许写 state.json 与 paper_ledger.md。
+# 本地跑同一脚本 = 只读演练，不落盘、不追账本，避免双写互相覆盖。
+CLOUD = (RUN_ENV == "cloud")
 
 PRINCIPAL = 100.0
 RISK_PCT = 0.02
@@ -60,15 +64,18 @@ def load_state():
     if os.path.exists(STATE):
         with open(STATE, encoding="utf-8") as f:
             st = json.load(f)
-        # 旧 state 字段迁移（v2.2：手动触发模式）
-        st.setdefault("trigger_mode", "manual")
+        # 旧 state 字段迁移（v2.3：云端定时，唯一写者）
+        st.setdefault("trigger_mode", "cloud")
         st.setdefault("run_log", [])
         st.setdefault("gaps", [])
+        st.setdefault("start_ts", None)
         return st
     return None
 
 
 def save_state(st):
+    if not CLOUD:
+        return          # 本地只读：唯一写者是 GitHub Actions
     tmp = STATE + ".tmp"
     with open(tmp, "w", encoding="utf-8") as f:
         json.dump(st, f, ensure_ascii=False, indent=1)
@@ -77,8 +84,8 @@ def save_state(st):
 
 def new_state(ts):
     return {
-        "version": "v2.1",
-        "start_ts": ts,
+        "version": "v2.3",
+        "start_ts": None,          # 由云端 Actions 第一轮正式运行写入；本地轮次不计时
         "principal": PRINCIPAL,
         "cash": PRINCIPAL,
         "equity": PRINCIPAL,
@@ -94,7 +101,7 @@ def new_state(ts):
         "pos_seq": 0,
         "funding_rate": {},
         "last_bar_ts": None,
-        "trigger_mode": "manual",   # v2.2 手动触发：不计缺口，只统计轮次密度
+        "trigger_mode": "cloud",     # v2.3 云端定时：*/15，唯一写者
         "run_log": [],              # 每轮：bar_ts / prev / interval_bars / interval_min
         "gaps": [],                 # 已废弃（手动模式不记缺口），保留字段兼容旧 state
         "gran_skip": 0,
@@ -128,16 +135,28 @@ def prescreen(key):
 
 
 def crash_flag(inst, now):
-    """5 分钟涨跌 > 5% → 闪崩候选（冷却 2 小时）"""
+    """规范口径：5 分钟涨跌 > 5% → 闪崩（冷却 2 小时）。
+
+    取最近 3 根已收盘 5M：
+      - 单根涨跌幅 |收/开 − 1|
+      - 窗口涨跌幅 |最新收 / 三根前收 − 1|
+    任一项 > 5% 即触发。不再使用"2 小时振幅"（那会把正常波动误判成闪崩）。
+    """
     try:
-        m5 = E.candles(inst, "5m", 24)
+        m5 = E.candles(inst, "5m", 12)
     except Exception:
         return False, "5m 数据缺失"
-    w = m5[m5.ts >= now - 2 * 3600 * 1000]
-    if len(w) < 2:
-        return False, "样本不足"
-    chg = (w.h.max() - w.l.min()) / float(w.c.iloc[0]) * 100
-    return chg > 5.0, f"2H 振幅 {chg:.2f}%"
+    closed = m5[m5.ts + 5 * 60 * 1000 <= now]
+    if len(closed) < 3:
+        return False, "5m 样本不足"
+    b_new, b_mid, b_old = closed.iloc[-1], closed.iloc[-2], closed.iloc[-3]
+    r_new = abs(b_new.c / b_new.o - 1) * 100 if b_new.o else 0.0
+    r_mid = abs(b_mid.c / b_mid.o - 1) * 100 if b_mid.o else 0.0
+    r_win = abs(b_new.c / b_old.c - 1) * 100 if b_old.c else 0.0
+    peak = float(max(r_new, r_mid, r_win))
+    txt = (f"5M 单根 {r_new:.2f}% / {r_mid:.2f}%，窗口 {r_win:.2f}%"
+           f"（阈值 5%）→ {'触发' if peak > 5.0 else '未触发'}")
+    return bool(peak > 5.0), txt
 
 
 # ------------------------------------------------------------------ 持仓管理
@@ -153,26 +172,38 @@ def funding_borders(a, b):
     return out
 
 
-def close_portion(st, pos, qty, price, reason, ts, extra_note=""):
-    """平掉 qty 张，记账"""
+def close_portion(st, pos, qty, price, reason, ts, extra_note="", market=True):
+    """平掉 qty 张，记账。
+
+    market=True：市价类出场（止损 / 时间止损 / 尾仓 EMA21），按出场价再加 0.05% 不利滑点。
+    market=False：限价止盈出场（TP1 / TP2），只扣手续费、不扣滑点。
+    """
     ctv = pos["ctVal"]
     d = 1 if pos["side"] == "多" else -1
-    gross = (price - pos["entry"]) * qty * ctv * d
-    fee = price * qty * ctv * FEE
+    # 滑点一律算在不利方向：多头平仓＝卖出，成交价更低；空头平仓＝买入，成交价更高
+    if market:
+        ex = price * (1 - SLIP) if pos["side"] == "多" else price * (1 + SLIP)
+    else:
+        ex = price
+    slip_cost = abs(ex - price) * qty * ctv
+    gross = (ex - pos["entry"]) * qty * ctv * d
+    fee = ex * qty * ctv * FEE
     net = gross - fee
     st["cash"] += net
     pos["qty"] = round(pos["qty"] - qty, 8)
     pos["fees"] += fee
+    pos["slip"] = pos.get("slip", 0.0) + slip_cost
     r_u = pos["risk_u"] or 1e-9
     tr = {
         "id": f"T{len(st['trades']) + 1:03d}",
         "pos": pos["id"], "key": pos["key"], "side": pos["side"],
         "open_ts": pos["entry_ts"], "close_ts": ts,
-        "entry": pos["entry"], "exit": price, "qty": qty,
+        "entry": pos["entry"], "exit": ex, "qty": qty,
         "notional": round(pos["notional"] * qty / pos["qty0"], 2),
         "pnl": round(net, 4), "r": round(net / r_u, 3),
         "reason": reason + (f" | {extra_note}" if extra_note else ""),
-        "fees": round(fee, 5), "partial": pos["qty"] > 0,
+        "fees": round(fee, 5), "slip": round(slip_cost, 5),
+        "partial": pos["qty"] > 0,
     }
     st["trades"].append(tr)
     return tr
@@ -217,7 +248,7 @@ def manage_positions(st, now):
                     q = pos["q1"]
                     if q >= pos["minSz"]:
                         px = min(pos["tp1"], float(b.o))
-                        tr = close_portion(st, pos, q, px, "TP1", bts)
+                        tr = close_portion(st, pos, q, px, "TP1", bts, market=False)
                         pos["tp1_done"] = True
                         pos["stop"] = pos["entry"] * (1 - 2 * FEE)
                         events.append(f"{pos['id']} TP1 {px:.5f} ×{q:g}（{tr['pnl']:+.4f}u）")
@@ -225,7 +256,7 @@ def manage_positions(st, now):
                     q = pos["q2"]
                     if q >= pos["minSz"]:
                         px = min(pos["tp2"], float(b.o))
-                        tr = close_portion(st, pos, q, px, "TP2", bts)
+                        tr = close_portion(st, pos, q, px, "TP2", bts, market=False)
                         pos["tp2_done"] = True
                         pos["stop"] = pos["entry"] - 1.2 * r
                         events.append(f"{pos['id']} TP2 {px:.5f} ×{q:g}（{tr['pnl']:+.4f}u）")
@@ -238,7 +269,7 @@ def manage_positions(st, now):
                     q = pos["q1"]
                     if q >= pos["minSz"]:
                         px = max(pos["tp1"], float(b.o))
-                        tr = close_portion(st, pos, q, px, "TP1", bts)
+                        tr = close_portion(st, pos, q, px, "TP1", bts, market=False)
                         pos["tp1_done"] = True
                         pos["stop"] = pos["entry"] * (1 + 2 * FEE)
                         events.append(f"{pos['id']} TP1 {px:.5f} ×{q:g}（{tr['pnl']:+.4f}u）")
@@ -246,7 +277,7 @@ def manage_positions(st, now):
                     q = pos["q2"]
                     if q >= pos["minSz"]:
                         px = max(pos["tp2"], float(b.o))
-                        tr = close_portion(st, pos, q, px, "TP2", bts)
+                        tr = close_portion(st, pos, q, px, "TP2", bts, market=False)
                         pos["tp2_done"] = True
                         pos["stop"] = pos["entry"] + 1.2 * r
                         events.append(f"{pos['id']} TP2 {px:.5f} ×{q:g}（{tr['pnl']:+.4f}u）")
@@ -329,28 +360,31 @@ def try_open(st, r, now, late):
     if not px_open:
         return None, "取不到下一根 15M 开盘价"
     if late:
-        return None, "轮次延迟 >150 秒，信号作废（不补开仓）"
+        return None, f"轮次延迟 >{LATE_TOL_SEC} 秒，信号作废（不补开仓）"
 
     inst = r["inst"]
     c = E.contracts().get(inst, {})
     ctv = float(c.get("ctVal", 1.0))
     minSz = float(c.get("minSz", 1.0))
-    r_dist = abs(px_open - r["stop"])
-    # 用实际成交价重锚止损与止盈（保持结构止损距离）
-    shift = px_open - r["entry_ref"]
+    # 入场属市价类（信号确认后吃下一根开盘价），按 0.05% 不利滑点成交
+    fill = px_open * (1 + SLIP) if side == "多" else px_open * (1 - SLIP)
+    slip_entry = abs(fill - px_open) * r["sz"] * ctv
+    # 用实际成交价重锚止损与止盈（保持结构止损距离不变）
+    shift = fill - r["entry_ref"]
     stop = r["stop"] + shift
     tp1 = r["tp1"] + shift
     tp2 = r["tp2"] + shift
+    r_dist = abs(fill - stop)
     if side == "空":
-        if not (stop > px_open > tp1 >= tp2):
+        if not (stop > fill > tp1 >= tp2):
             return None, "重锚后价格结构异常，放弃"
     else:
-        if not (stop < px_open < tp1 <= tp2):
+        if not (stop < fill < tp1 <= tp2):
             return None, "重锚后价格结构异常，放弃"
 
     sz = r["sz"]
-    notional = sz * ctv * px_open
-    actual_risk = notional * ((r_dist / px_open * 100) + 0.15) / 100
+    notional = sz * ctv * fill
+    actual_risk = notional * ((r_dist / fill * 100) + 0.15) / 100
     q1 = math.floor(sz * 0.40 / c["lotSz"] + 1e-9) * c["lotSz"] if c.get("lotSz") else 0
     q2 = math.floor(sz * 0.35 / c["lotSz"] + 1e-9) * c["lotSz"] if c.get("lotSz") else 0
     exit_mode = ""
@@ -367,13 +401,14 @@ def try_open(st, r, now, late):
     pos = {
         "id": f"P{st['pos_seq']:03d}-{key}",
         "key": key, "inst": inst, "side": side, "ctVal": ctv, "minSz": minSz,
-        "entry_ts": now, "entry": px_open, "qty": sz, "qty0": sz,
+        "entry_ts": now, "entry": fill, "qty": sz, "qty0": sz,
         "stop": stop, "stop0": stop, "tp1": tp1, "tp2": tp2,
         "r_dist": r_dist, "risk_u": actual_risk, "notional": notional,
         "tp1_done": False, "tp2_done": False,
         "q1": q1, "q2": q2, "exit_mode": exit_mode,
         "last_bar_ts": now - 1, "fees": fees_open, "funding": 0.0,
-        "mark": px_open, "plan_reason": r["summary"],
+        "slip": slip_entry, "mark": fill, "plan_reason": r["summary"],
+        "px_open": px_open,
     }
     st["positions"].append(pos)
     st["signals"] += 1
@@ -382,7 +417,7 @@ def try_open(st, r, now, late):
 
 # ------------------------------------------------------------------ 报告
 def iv_stats(st):
-    """触发间隔统计（v2.2 手动模式：用轮次密度替代缺口指标）"""
+    """触发间隔统计（v2.3 云端定时：正常应为 15 分钟/次）"""
     rl = [x for x in st.get("run_log", []) if x.get("interval_min")]
     if not rl:
         return None, 0
@@ -409,12 +444,12 @@ def grad_report(st):
         d["pnl"] += t["pnl"]
     rounds = st["round_no"] or 1
     skip_ratio = st["gran_skip"] / rounds * 100
-    days = (now_ms() - st["start_ts"]) / 86400000
+    days = (now_ms() - st["start_ts"]) / 86400000 if st.get("start_ts") else 0.0
 
     L = []
     L.append("# 纸面交易毕业报告\n")
     L.append(f"- 生成时间：{fmt_ts(now_ms())} CST")
-    L.append(f"- 运行周期：{fmt_ts(st['start_ts'])} → {fmt_ts(now_ms())}"
+    L.append(f"- 运行周期：{fmt_ts(st['start_ts']) if st.get('start_ts') else '未起算'} → {fmt_ts(now_ms())}"
              f"（{days:.1f} 天，{st['round_no']} 轮）")
     L.append(f"- 结束原因：{st['finish_reason']}\n")
     L.append("## 达标判定\n")
@@ -434,7 +469,7 @@ def grad_report(st):
     L.append(f"| 粒度不可执行跳过 | {st['gran_skip']} 次（占 {skip_ratio:.2f}% 轮次） |")
     L.append(f"| 信号 → 成交 | {st['signals']} / {n} |")
     avg_iv, iv_n = iv_stats(st)
-    L.append(f"| 触发模式 | **手动触发**（轮次由用户决定，频率类结论不适用） |")
+    L.append(f"| 触发模式 | **云端定时*/15**（GitHub Actions 唯一写者，频率随 cron 实际延迟） |")
     L.append(f"| 平均触发间隔 | {f'{avg_iv:.0f} 分钟' if avg_iv else '—'}（{iv_n} 次可测间隔） |\n")
     L.append("## 按标的拆分\n")
     L.append("| 标的 | 笔数 | 净盈亏 |")
@@ -472,11 +507,19 @@ def update_status_block(st):
         f"| 平仓笔数 | {len(st['trades'])} |",
         f"| 运行轮次 | {st['round_no']} |",
         f"| 粒度不可执行计数 | {st['gran_skip']} 次 |",
-        f"| 触发模式 | 手动（不计缺口） |",
-        f"| 平均触发间隔 | {f'{avg_iv:.0f} 分钟' if avg_iv else '—'} |",
-        f"| 运行起始 | {fmt_ts(st['start_ts'])} |",
+        "| 执行者 | **GitHub Actions**（唯一写者，`cron: */15`） |",
+        "| 触发模式 | 云端定时，计划每 15 分钟一轮 |",
+        f"| 平均触发间隔 | {f'{avg_iv:.0f} 分钟' if avg_iv else '—'}"
+        + (f"（{iv_n} 次可测）" if iv_n else "") + " |",
+        f"| 正式起算 | {fmt_ts(st['start_ts']) if st.get('start_ts') else '待云端首轮'} CST |",
+        f"| 到期日 | "
+        + (f"{fmt_ts(st['start_ts'] + HOLD_DAYS * 86400000)} CST" if st.get("start_ts")
+           else f"起算 + {HOLD_DAYS} 天") + " |",
+        "| 本地调试轮次 | 只留痕，不计入正式样本 |",
         "<!-- STATUS:END -->",
     ]
+    if not CLOUD:
+        return      # 本地只读：唯一写者是 GitHub Actions
     try:
         with open(LEDGER, encoding="utf-8") as f:
             txt = f.read()
@@ -492,6 +535,8 @@ def update_status_block(st):
 
 
 def append_ledger(lines):
+    if not CLOUD:
+        return      # 本地只读：不追账本
     with open(LEDGER, "a", encoding="utf-8") as f:
         f.write("\n".join(lines) + "\n")
 
@@ -501,6 +546,8 @@ def main():
     argv = sys.argv[1:]
     st = load_state()
     now = now_ms()
+    if not CLOUD:
+        print("READONLY 本地只读演练：不写 state.json / 不追账本（唯一写者是 GitHub Actions）")
 
     if "--status" in argv:
         if not st:
@@ -522,8 +569,22 @@ def main():
         print(f"FINISHED 已结束：{st['finish_reason']}")
         return
 
+    # ---- 正式起算点由云端第一轮写入；云端接管前的本地轮次只留痕、不计时、不计样本
+    if st.get("start_ts") is None:
+        if CLOUD:
+            st["start_ts"] = now
+            st["day_key"] = datetime.fromtimestamp(now / 1000, timezone.utc).strftime("%Y-%m-%d")
+            st["day_base"] = st["equity"]
+            st["day_prev_equity"] = st["equity"]
+            st["trigger_mode"] = "cloud"
+            print(f"START 正式计时起点 {fmt_ts(now)} CST（云端首轮），"
+                  f"到期 {fmt_ts(now + HOLD_DAYS * 86400000)} CST")
+        else:
+            print("DRYRUN 尚未起算：本机只读演练不写起算时间，"
+                  "正式起算点由云端 Actions 第一轮写入")
+
     # ---- 毕业判定
-    elapsed_d = (now - st["start_ts"]) / 86400000
+    elapsed_d = (now - st["start_ts"]) / 86400000 if st.get("start_ts") else 0.0
     n_closed = len({t["pos"] for t in st["trades"]})
     if elapsed_d >= HOLD_DAYS or n_closed >= MAX_TRADES:
         st["finish_reason"] = (f"运行满 {elapsed_d:.1f} 天" if elapsed_d >= HOLD_DAYS
@@ -643,7 +704,7 @@ def main():
              + ("　⚠️ 延迟轮次" if late else ""))
     if interval_min:
         L.append(f"- **触发间隔**：距上一轮 {interval_bars} 根 15M（{interval_min} 分钟）。"
-                 f"手动触发模式，不记缺口、不补跑、不补开仓")
+                 f"云端定时 */15，不补跑、不补开仓；间隔 >15 分钟记为 GitHub cron 延迟")
     if day_rolled:
         L.append(f"- **日切**：UTC 新交易日，净值基准重置为 {st['day_base']:.2f}u，"
                  f"前日收盘 {st['day_prev_equity']:.2f}u")
