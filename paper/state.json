@@ -1,0 +1,43 @@
+{
+ "version": "v2.2",
+ "start_ts": 1796019349223,
+ "principal": 100.0,
+ "cash": 100.0,
+ "equity": 100.0,
+ "peak_equity": 100.0,
+ "day_key": "2026-11-30",
+ "day_base": 100.0,
+ "day_prev_equity": 100.0,
+ "consec_loss": 0,
+ "cooldown_until": null,
+ "positions": [],
+ "trades": [],
+ "round_no": 2,
+ "pos_seq": 0,
+ "funding_rate": {},
+ "last_bar_ts": 1796019300000,
+ "gaps": [],
+ "gran_skip": 0,
+ "signals": 0,
+ "rejects": 0,
+ "prescreen_skip": 0,
+ "rounds_log": [],
+ "finished": false,
+ "finish_reason": null,
+ "last_4h_ts": {},
+ "trigger_mode": "manual",
+ "run_log": [
+  {
+   "bar_ts": 1796018400000,
+   "prev": null,
+   "interval_bars": null,
+   "interval_min": null
+  },
+  {
+   "bar_ts": 1796019300000,
+   "prev": 1796018400000,
+   "interval_bars": 1,
+   "interval_min": 15
+  }
+ ]
+}
