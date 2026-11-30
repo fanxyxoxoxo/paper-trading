@@ -6,6 +6,8 @@ on:
   schedule:
     - cron: "*/15 * * * *"
   workflow_dispatch:        # 支持手动触发一次
+  push:                     # 仅用于验证云端链路（验证通过后移除）
+    branches: [main]
 
 permissions:
   contents: write           # 需要回写 state.json 与 paper_ledger.md
