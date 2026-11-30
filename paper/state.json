@@ -1,6 +1,6 @@
 {
  "version": "v2.3",
- "start_ts": null,
+ "start_ts": 1796025246785,
  "principal": 100.0,
  "cash": 100.0,
  "equity": 100.0,
@@ -12,10 +12,10 @@
  "cooldown_until": null,
  "positions": [],
  "trades": [],
- "round_no": 0,
+ "round_no": 1,
  "pos_seq": 0,
  "funding_rate": {},
- "last_bar_ts": null,
+ "last_bar_ts": 1796023800000,
  "gaps": [],
  "gran_skip": 0,
  "signals": 0,
@@ -26,7 +26,15 @@
  "finish_reason": null,
  "last_4h_ts": {},
  "trigger_mode": "cloud",
- "run_log": [],
+ "run_log": [
+  {
+   "bar_ts": 1796023800000,
+   "prev": null,
+   "interval_bars": null,
+   "interval_min": null,
+   "ts": 1796025246785
+  }
+ ],
  "pre_cloud": {
   "note": "云端接管前的本地轮次，只留痕，不计入正式样本、不计时",
   "round_no": 2,
