@@ -12,10 +12,10 @@
  "cooldown_until": null,
  "positions": [],
  "trades": [],
- "round_no": 26,
+ "round_no": 27,
  "pos_seq": 0,
  "funding_rate": {},
- "last_bar_ts": 1797121800000,
+ "last_bar_ts": 1797169500000,
  "gaps": [],
  "gran_skip": 0,
  "signals": 0,
@@ -208,6 +208,13 @@
    "interval_bars": 64,
    "interval_min": 960,
    "ts": 1797123214189
+  },
+  {
+   "bar_ts": 1797169500000,
+   "prev": 1797121800000,
+   "interval_bars": 53,
+   "interval_min": 795,
+   "ts": 1797170919620
   }
  ],
  "pre_cloud": {
