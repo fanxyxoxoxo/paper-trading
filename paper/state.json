@@ -5,17 +5,17 @@
  "cash": 100.0,
  "equity": 100.0,
  "peak_equity": 100.0,
- "day_key": "2026-12-12",
+ "day_key": "2026-12-13",
  "day_base": 100.0,
  "day_prev_equity": 100.0,
  "consec_loss": 0,
  "cooldown_until": null,
  "positions": [],
  "trades": [],
- "round_no": 25,
+ "round_no": 26,
  "pos_seq": 0,
  "funding_rate": {},
- "last_bar_ts": 1797064200000,
+ "last_bar_ts": 1797121800000,
  "gaps": [],
  "gran_skip": 0,
  "signals": 0,
@@ -201,6 +201,13 @@
    "interval_bars": 61,
    "interval_min": 915,
    "ts": 1797065865156
+  },
+  {
+   "bar_ts": 1797121800000,
+   "prev": 1797064200000,
+   "interval_bars": 64,
+   "interval_min": 960,
+   "ts": 1797123214189
   }
  ],
  "pre_cloud": {
