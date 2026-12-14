@@ -22,8 +22,8 @@
  "rejects": 0,
  "prescreen_skip": 0,
  "rounds_log": [],
- "finished": false,
- "finish_reason": null,
+ "finished": true,
+ "finish_reason": "运行满 14.6 天",
  "last_4h_ts": {},
  "trigger_mode": "cloud",
  "run_log": [
